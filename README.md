@@ -22,7 +22,7 @@ Arch Linux packages for [Ferron](https://ferron.sh), a fast, modern web server w
 
 <details>
 
-<summary>Last checked 2026-12-07 10:56 UTC</summary>
+<summary>Last checked 2026-12-08 12:47 UTC</summary>
 
 - Refresh the package status
 
