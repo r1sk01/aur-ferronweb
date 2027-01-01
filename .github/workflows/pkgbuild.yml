@@ -5,327 +5,68 @@ on:
         - cron: '0 2 * * *'
     workflow_dispatch:
     push:
+        branches: [master]
+
+permissions:
+    contents: write
+
+concurrency:
+    group: pkgbuild
+    cancel-in-progress: false
 
 jobs:
-    resolve:
-        runs-on: ubuntu-latest
-        outputs:
-            stable: ${{ steps.ver.outputs.stable }}
-            rc: ${{ steps.ver.outputs.rc }}
-        steps:
-            - name: Resolve upstream versions
-              id: ver
-              run: |
-                STABLE=$(curl -fsL https://dl.ferron.sh/latest2.ferron)
-                RC=$(curl -fsL https://dl.ferron.sh/latest3.ferron)
-                echo "Latest stable: $STABLE"
-                echo "Latest release candidate: $RC"
-                echo "stable=$STABLE" >> $GITHUB_OUTPUT
-                echo "rc=$RC" >> $GITHUB_OUTPUT
-
     update:
-        needs: resolve
+        if: github.ref == 'refs/heads/master'
         runs-on: ubuntu-latest
-        strategy:
-            matrix:
-                include:
-                    - pkg: ferron
-                      kind: stable
-                    - pkg: ferron-bin
-                      kind: stable
-                    - pkg: ferron-rc
-                      kind: rc
-                    - pkg: ferron-git
-                      kind: git
-                    - pkg: ferronweb
-                      kind: shim
+        defaults:
+            run:
+                shell: bash
         steps:
-            - name: Checkout code
-              uses: actions/checkout@v5
+            - uses: actions/checkout@v6
+              with:
+                ref: master
 
-            - name: Install makepkg
+            - name: Prepare and verify packages on Arch
               run: |
-                sudo flock /var/lib/dpkg/lock-frontend bash -c '
-                    apt-get update
-                    apt-get -q -y install --no-install-recommends \
-                        git pkg-config meson gcc libtool libgpgme-dev libarchive-dev \
-                        ninja-build libcurl4-openssl-dev libssl-dev curl gettext \
-                        python3 python3-setuptools dash gawk ca-certificates \
-                        fakeroot fakechroot libarchive-tools
-                '
-                sudo mkdir -p /usr/local/meson
-                if [ ! -f /usr/local/meson/meson.py ]; then
-                    sudo git clone --depth=1 https://github.com/mesonbuild/meson.git /usr/local/meson
-                fi
-                if [ -f /usr/bin/meson ]; then
-                    mver=$(/usr/bin/meson --version)
-                    sudo mv /usr/bin/meson /usr/bin/meson-${mver}
-                fi
-                sudo ln -sf /usr/local/meson/meson.py /usr/bin/meson
                 work=$(mktemp -d)
-                git clone --depth=1 https://gitlab.archlinux.org/pacman/pacman.git "$work/pacman"
-                cd "$work/pacman"
-                meson setup -Ddoc=disabled build
-                ninja -C build
-                cd build
-                grep mirror scripts/libmakepkg/source/git.sh > /dev/null && {
-                    cat scripts/libmakepkg/source/git.sh | sed -e "s/---mirror//" > /tmp/git$$
-                    cp /tmp/git$$ scripts/libmakepkg/source/git.sh
-                    rm -f /tmp/git$$
-                }
-                sudo meson install --no-rebuild --quiet
-                cd /
-                sudo rm -rf "$work"
-
-            - name: Determine target version
-              id: target
-              run: |
-                case "${{ matrix.kind }}" in
-                    stable) echo "version=${{ needs.resolve.outputs.stable }}" >> $GITHUB_OUTPUT ;;
-                    rc) echo "version=${{ needs.resolve.outputs.rc }}" >> $GITHUB_OUTPUT ;;
-                    shim) echo "version=${{ needs.resolve.outputs.stable }}" >> $GITHUB_OUTPUT ;;
-                    git) echo "version=" >> $GITHUB_OUTPUT ;;
-                esac
-
-            - name: Update PKGBUILD
-              id: upd
-              run: |
-                PKG_DIR="packages/${{ matrix.pkg }}"
-                TARGET="${{ steps.target.outputs.version }}"
-                CURRENT=$(grep -oP 'pkgver=\K[^\s]+' "$PKG_DIR/PKGBUILD")
-                echo "current=$CURRENT target=$TARGET"
-
-                if [ "${{ matrix.kind }}" = "git" ]; then
-                    echo "versionchanged=false" >> $GITHUB_OUTPUT
-                    exit 0
-                fi
-
-                PKGVER="${TARGET//-/}"
-
-                if [ "$CURRENT" = "$PKGVER" ]; then
-                    echo "versionchanged=false" >> $GITHUB_OUTPUT
-                    exit 0
-                fi
-
-                echo "upstream $CURRENT -> $PKGVER"
-                sed -i "s/^pkgver=.*\$/pkgver=$PKGVER/" "$PKG_DIR/PKGBUILD"
-                sed -i 's/^pkgrel=.*$/pkgrel=1/' "$PKG_DIR/PKGBUILD"
-                echo "versionchanged=true" >> $GITHUB_OUTPUT
-
-            - name: Update checksums
-              if: steps.upd.outputs.versionchanged == 'true' && matrix.kind != 'git' && matrix.kind != 'shim'
-              run: |
-                PKG_DIR="packages/${{ matrix.pkg }}"
-                TARGET="${{ steps.target.outputs.version }}"
-                PKG="${{ matrix.pkg }}"
-
-                if [ "$PKG" = "ferron-bin" ]; then
-                    for PKG_ARCH in x86_64 i686 armv7h aarch64 riscv64; do
-                        case "$PKG_ARCH" in
-                            armv7h) SRC_ARCH='armv7'; ABI='eabihf' ;;
-                            riscv64) SRC_ARCH='riscv64gc'; ABI='' ;;
-                            *) SRC_ARCH="$PKG_ARCH"; ABI='' ;;
-                        esac
-                        FILE_NAME="ferron-$TARGET-$SRC_ARCH-unknown-linux-gnu${ABI}.zip"
-                        URL="https://dl.ferron.sh/$TARGET/$FILE_NAME"
-                        echo "Downloading $URL"
-                        curl -fsSL --retry 5 --retry-all-errors "$URL" -o "$FILE_NAME" || {
-                            echo "ERROR: missing upstream build for $SRC_ARCH"
-                            exit 1
-                        }
-                        CHECKSUM=$(sha256sum "$FILE_NAME" | cut -d ' ' -f 1)
-                        echo "  $PKG_ARCH: $CHECKSUM"
-                        sed -i "s/^sha256sums_$PKG_ARCH=.*\$/sha256sums_$PKG_ARCH='$CHECKSUM'/" "$PKG_DIR/PKGBUILD"
-                    done
-                    COMMIT=$(curl -fsSL --retry 5 --retry-all-errors "https://api.github.com/repos/ferronweb/ferron/git/ref/tags/$TARGET" | grep -oP '"sha":\s*"\K[a-f0-9]+' | head -1)
-                    [ -n "$COMMIT" ] || { echo "ERROR: cannot resolve tag $TARGET"; exit 1; }
-                    echo "  commit: $COMMIT"
-                    sed -i "s/^_commit=.*\$/_commit=$COMMIT/" "$PKG_DIR/PKGBUILD"
-                    curl -fsSL --retry 5 --retry-all-errors "https://raw.githubusercontent.com/ferronweb/ferron/$COMMIT/LICENSE" -o /tmp/LICENSE \
-                        || { echo "ERROR: cannot fetch LICENSE for $COMMIT"; exit 1; }
-                    LICENSE_SUM=$(sha256sum /tmp/LICENSE | cut -d ' ' -f 1)
-                    sed -i "0,/^sha256sums=(.*\$/s//sha256sums=('$LICENSE_SUM')/" "$PKG_DIR/PKGBUILD"
-                else
-                    URL="https://github.com/ferronweb/ferron/archive/refs/tags/$TARGET.tar.gz"
-                    echo "Downloading $URL"
-                    curl -fsSL --retry 5 --retry-all-errors "$URL" -o /tmp/tarball \
-                        || { echo "ERROR: cannot fetch $URL"; exit 1; }
-                    SUM=$(sha256sum /tmp/tarball | cut -d ' ' -f 1)
-                    echo "  tarball: $SUM"
-                    sed -i "s/^sha256sums=.*\$/sha256sums=('$SUM')/" "$PKG_DIR/PKGBUILD"
-                fi
-
-            - name: Regenerate .SRCINFO
-              run: |
-                WORKSPACE="$GITHUB_WORKSPACE"
-                PKG_DIR="$WORKSPACE/packages/${{ matrix.pkg }}"
-                SCRATCH=/tmp/srccheck
-
-                rm -rf "$SCRATCH" && mkdir -p "$SCRATCH"
-                cp -r "$PKG_DIR"/. "$SCRATCH"/
-
-                if [ "${{ matrix.kind }}" = "git" ]; then
-                    ( cd "$SCRATCH" && srcdir="$SCRATCH/src" && mkdir -p "$srcdir" \
-                        && git clone -q --depth=200 --branch develop-3.x \
-                            https://github.com/ferronweb/ferron.git "$srcdir/ferron" \
-                        && source ./PKGBUILD >/dev/null 2>&1 && pkgver > /tmp/pkgver.txt )
-                    RESOLVED=$(cat /tmp/pkgver.txt)
-                    sed -i "s/^pkgver=.*\$/pkgver=$RESOLVED/" "$PKG_DIR/PKGBUILD"
-                    cp "$PKG_DIR/PKGBUILD" "$SCRATCH/PKGBUILD"
-                    echo "resolved pkgver=$RESOLVED"
-                fi
-
-                if [ "$(id -u)" = "0" ]; then
-                    id builder > /dev/null 2>&1 || useradd -m builder
-                    chown -R builder:builder "$SCRATCH"
-                    runuser -u builder -- bash -c "cd '$SCRATCH' && CARCH=x86_64 makepkg --printsrcinfo > .SRCINFO"
-                else
-                    ( cd "$SCRATCH" && CARCH=x86_64 makepkg --printsrcinfo > .SRCINFO )
-                fi
-                test -s "$SCRATCH/.SRCINFO"
-                cp "$SCRATCH/.SRCINFO" "$PKG_DIR/.SRCINFO"
-                chmod 644 "$PKG_DIR/.SRCINFO"
-
-            - name: Decide whether to publish
-              id: decide
-              run: |
-                PKG_DIR="$GITHUB_WORKSPACE/packages/${{ matrix.pkg }}"
-                PKG="${{ matrix.pkg }}"
-
-                for f in PKGBUILD $(cd "$PKG_DIR" && ls *.install 2>/dev/null) .SRCINFO; do
-                    [ -f "$PKG_DIR/$f" ] || continue
-                    remote=$(curl -fsSL "https://aur.archlinux.org/cgit/aur.git/plain/$f?h=$PKG" 2>/dev/null)
-                    if [ "$remote" = "$(cat "$PKG_DIR/$f")" ]; then
-                        continue
-                    fi
-                    if [ "${{ steps.upd.outputs.versionchanged }}" = "false" ]; then
-                        rel=$(grep -oP 'pkgrel=\K[0-9]+' "$PKG_DIR/PKGBUILD")
-                        rel=$((rel + 1))
-                        sed -i "s/^pkgrel=.*\$/pkgrel=$rel/" "$PKG_DIR/PKGBUILD"
-                        echo "packaging differs on the AUR, pkgrel=$rel"
-                        SCRATCH=/tmp/decide
-                        rm -rf "$SCRATCH" && mkdir -p "$SCRATCH"
-                        cp -r "$PKG_DIR"/. "$SCRATCH"/
-                        if [ "$(id -u)" = "0" ]; then
-                            id builder > /dev/null 2>&1 || useradd -m builder
-                            chown -R builder:builder "$SCRATCH"
-                            runuser -u builder -- bash -c "cd '$SCRATCH' && CARCH=x86_64 makepkg --printsrcinfo > .SRCINFO"
-                        else
-                            ( cd "$SCRATCH" && CARCH=x86_64 makepkg --printsrcinfo > .SRCINFO )
-                        fi
-                        cp "$SCRATCH/.SRCINFO" "$PKG_DIR/.SRCINFO"
-                    fi
-                    echo "changed=true" >> $GITHUB_OUTPUT
-                    exit 0
+                echo "WORK=$work" >> "$GITHUB_ENV"
+                cp -r packages .github/update.sh "$work/"
+                docker run --rm -v "$work:/work" -w /work archlinux:base bash -ec '
+                    pacman -Syu --noconfirm --needed git pacman-contrib fakeroot binutils debugedit
+                    useradd -m -u "$(stat -c %u /work)" builder
+                    runuser -u builder -- bash update.sh
+                '
+                for dir in packages/*; do
+                    cp "$work/$dir/PKGBUILD" "$dir/"
                 done
 
-                echo "changed=false" >> $GITHUB_OUTPUT
-                echo "$PKG is unchanged on the AUR"
+            - name: Record package versions and refresh the README
+              run: |
+                python3 .github/render_readme.py
+                git config --global user.name "GitHub Action"
+                git config --global user.email "action@github.com"
+                git add README.md packages
+                if ! git diff --cached --quiet; then
+                    git commit -m "Refresh the package status"
+                    git push origin master
+                fi
 
-            - name: Upload package
-              if: steps.decide.outputs.changed == 'true'
-              uses: actions/upload-artifact@v5
-              with:
-                name: pkg-${{ matrix.pkg }}
-                include-hidden-files: true
-                path: |
-                    packages/${{ matrix.pkg }}/PKGBUILD
-                    packages/${{ matrix.pkg }}/*.install
-                    packages/${{ matrix.pkg }}/.SRCINFO
-                if-no-files-found: error
-
-    publish:
-        needs: update
-        runs-on: ubuntu-latest
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@v5
-
-            - name: Download packages
-              uses: actions/download-artifact@v5
-              with:
-                path: artifacts
-                pattern: pkg-*
-              continue-on-error: true
-
-            - name: Set up SSH for AUR
+            - name: Publish staged AUR changes
               env:
                 AURSSHKEY: ${{ secrets.AURSSHKEY }}
-                AURUSER: 'r1sk'
               run: |
-                mkdir -p ~/.ssh
-                echo "$AURSSHKEY" > ~/.ssh/aur_key
-                chmod 600 ~/.ssh/aur_key
-                cat > ~/.ssh/config << EOF
-                Host aur.archlinux.org
-                    IdentityFile ~/.ssh/aur_key
-                    User $AURUSER
-                EOF
-                ssh-keyscan aur.archlinux.org >> ~/.ssh/known_hosts
-
-            - name: Regenerate the README
-              run: python3 .github/render_readme.py
-
-            - name: Apply, commit and publish changed packages
-              env:
-                AURUSER: 'r1sk'
-              run: |
-                git config --global init.defaultBranch master
-                git config --local user.email "action@github.com"
-                git config --local user.name "GitHub Action"
-
-                CHANGED=""
-                GITCHANGED=""
-                for dir in artifacts/pkg-*; do
-                    [ -d "$dir" ] || continue
-                    pkg=$(basename "$dir" | sed 's/^pkg-//')
-                    cp -r "$dir"/. "packages/$pkg"/
-                    CHANGED="$CHANGED $pkg"
-                    if ! git diff --quiet HEAD -- "packages/$pkg"; then
-                        GITCHANGED="$GITCHANGED $pkg"
+                umask 077
+                printf '%s\n' "$AURSSHKEY" > "$WORK/aur_key"
+                trap 'rm -f "$WORK/aur_key"' EXIT
+                echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > "$WORK/known_hosts"
+                export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$WORK/known_hosts -i $WORK/aur_key"
+                for dir in packages/*; do
+                    pkg=${dir##*/}
+                    repo="$WORK/aur/$pkg"
+                    if git -C "$repo" diff --cached --quiet; then
+                        echo "$pkg is up to date on the AUR"
+                        continue
                     fi
-                done
-
-                git add README.md packages
-
-                if git diff --cached --quiet; then
-                    echo "Nothing changed, nothing to publish"
-                    exit 0
-                fi
-
-                if [ -n "$GITCHANGED" ]; then
-                    git commit -m "Update packages:$GITCHANGED"
-                else
-                    git commit -m "Refresh the package status"
-                fi
-                git push origin master
-
-                if [ -z "$CHANGED" ]; then
-                    echo "No package changed, README only"
-                    exit 0
-                fi
-
-                for pkg in $CHANGED; do
-                    echo "Publishing $pkg"
-                    git clone "ssh://aur@aur.archlinux.org/$pkg.git" "aur-$pkg" 2>/dev/null || {
-                        echo "  no AUR repo for $pkg, initialising"
-                        mkdir -p "aur-$pkg"
-                        git -C "aur-$pkg" init -q
-                        git -C "aur-$pkg" remote add origin "ssh://aur@aur.archlinux.org/$pkg.git"
-                    }
-                    cd "aur-$pkg"
-                    git symbolic-ref HEAD refs/heads/master
-                    cp "../packages/$pkg/PKGBUILD" "../packages/$pkg"/*.install ./
-                    cp "../packages/$pkg/.SRCINFO" ./
-                    test -s .SRCINFO || { echo "ERROR: no .SRCINFO for $pkg"; exit 1; }
-                    git add PKGBUILD *.install .SRCINFO
-                    git config --local user.email "action@github.com"
-                    git config --local user.name "GitHub Action"
-                    if git diff --cached --quiet; then
-                        echo "  $pkg already up to date on the AUR"
-                    else
-                        git commit -m "Update package"
-                        git push origin master
-                    fi
-                    cd ..
+                    git -C "$repo" commit -m "Update $pkg"
+                    git -C "$repo" push "ssh://aur@aur.archlinux.org/$pkg.git" HEAD:master
                 done
