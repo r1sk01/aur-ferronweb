@@ -15,16 +15,16 @@ Arch Linux packages for [Ferron](https://ferron.sh), a fast, modern web server w
 | Package | Version | Build | Follows | Description |
 | --- | --- | --- | --- | --- |
 | [`ferron`](/packages/ferron) | 2.8.1-5 | source | latest stable | A fast, modern web server written in Rust |
-| [`ferron-bin`](/packages/ferron-bin) | 2.8.1-14 | prebuilt | latest stable | A fast, modern web server written in Rust (prebuilt binaries) |
-| [`ferron-rc`](/packages/ferron-rc) | 3.0.0rc.11-5 | source | release candidates | A fast, modern web server written in Rust (release candidate) |
-| [`ferron-git`](/packages/ferron-git) | 3.0.0.rc.11.r49.g32be634-12 | source | `develop-3.x` | A fast, modern web server written in Rust (git) |
+| [`ferron-bin`](/packages/ferron-bin) | 2.8.1-15 | prebuilt | latest stable | A fast, modern web server written in Rust (prebuilt binaries) |
+| [`ferron-rc`](/packages/ferron-rc) | 3.0.0rc.11-6 | source | release candidates | A fast, modern web server written in Rust (release candidate) |
+| [`ferron-git`](/packages/ferron-git) | 3.0.0.rc.11.r62.gcf8fb5d3-1 | source | `develop-3.x` | A fast, modern web server written in Rust (git) |
 | [`ferronweb`](/packages/ferronweb) | 2.8.1-14 | shim | N/A | Shim to push users from this package to the new ferron-bin package |
 
 <details>
 
-<summary>Last checked 2026-12-30 08:58 UTC</summary>
+<summary>Last checked 2027-01-01 06:22 UTC</summary>
 
-- Refresh the package status
+- Fix AUR publishing and Ferron package sources
 
 </details>
 
