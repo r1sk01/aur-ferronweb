@@ -22,9 +22,9 @@ Arch Linux packages for [Ferron](https://ferron.sh), a fast, modern web server w
 
 <details>
 
-<summary>Last checked 2027-01-01 06:22 UTC</summary>
+<summary>Last checked 2027-01-01 09:14 UTC</summary>
 
-- Fix AUR publishing and Ferron package sources
+- Refresh the package status
 
 </details>
 
